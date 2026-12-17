@@ -10,6 +10,7 @@ const { instructions } = require("./realtime");
 const { Speech, noTranscript } = require("./speech");
 const { takeProviderEnvironment } = require("./providers");
 const { connectorPath } = require("./connector");
+const { useSystemProxy } = require("./proxy");
 
 function command() {
   const own = connectorPath();
@@ -49,6 +50,7 @@ class Server {
     const [program, args] = command();
     const env = { ...process.env };
     takeProviderEnvironment(env);
+    useSystemProxy(env);
     this.child = spawn(
       program,
       [
