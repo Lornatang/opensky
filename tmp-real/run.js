@@ -1,0 +1,72 @@
+// The real app, a made-up AI and a made-up window, on a throwaway machine.
+const { spawn } = require("node:child_process");
+const fs = require("node:fs"), os = require("node:os"), path = require("node:path"), http = require("node:http");
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const [, , exe, scale = ""] = process.argv;
+const out = path.resolve("shots" + scale); fs.mkdirSync(out, { recursive: true });
+let failed = 0; const say = (ok, name, more = "") => { if (!ok) failed++; console.log((ok ? "PASS " : "FAIL ") + name + (scale && " @" + scale), more); };
+let plan = [], n = 0;
+http.createServer((req, res) => {
+  let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => {
+    const body = JSON.parse(b || "{}"); const all = JSON.stringify(body.messages || "").match(/data:image\/jpeg;base64,([^"]+)/g) || [];
+    if (all.length) fs.writeFileSync(path.join(out, ++n + ".jpg"), Buffer.from(all.at(-1).split(",")[1], "base64"));
+    const steps = plan.shift();
+    const message = steps ? { role: "assistant", content: null, tool_calls: [{ id: "c" + Date.now(), type: "function", function: { name: "desktop", arguments: JSON.stringify({ steps }) } }] } : { role: "assistant", content: "All finished." };
+    res.setHeader("content-type", "application/json"); res.end(JSON.stringify({ choices: [{ index: 0, finish_reason: steps ? "tool_calls" : "stop", message }] }));
+  });
+}).listen(8765, "127.0.0.1");
+async function page(port, match) {
+  for (let i = 0; i < 80; i++) { await wait(500);
+    const p = await fetch(`http://127.0.0.1:${port}/json`).then((r) => r.json()).then((l) => l.find((p) => p.url.includes(match))).catch(() => null);
+    if (!p) continue;
+    const ws = new WebSocket(p.webSocketDebuggerUrl); await new Promise((r, j) => ((ws.onopen = r), (ws.onerror = j)));
+    let id = 0; return (expression) => new Promise((resolve) => { const mine = ++id; const f = (e) => { const m = JSON.parse(e.data); if (m.id !== mine) return; ws.removeEventListener("message", f); resolve(m.result?.result?.value ?? m.result?.exceptionDetails?.exception?.description); }; ws.addEventListener("message", f); ws.send(JSON.stringify({ id: mine, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true, userGesture: true } })); });
+  }
+  throw Error("No page " + match);
+}
+(async () => {
+  const extra = scale ? ["--force-device-scale-factor=" + scale] : [];
+  const electron = require("electron");
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), "osky-"));
+  fs.writeFileSync(path.join(data, "preferences.json"), JSON.stringify({ onboarded: true, automaticUpdates: false, provider: "custom", customBaseUrl: "http://127.0.0.1:8765/v1", models: { custom: "made-up" }, reviewMode: "never", asksLess: true, voice: false }));
+  const target = spawn(electron, [path.resolve("tmp-real/target.js"), "--remote-debugging-port=9444", "--user-data-dir=" + fs.mkdtempSync(path.join(os.tmpdir(), "tgt-")), ...extra], { stdio: "ignore" });
+  const t = await page(9444, "data:text/html"); await wait(1500);
+  let errors = "";
+  const app = spawn(exe || electron, [...(exe ? [] : ["."]), "--user-data-dir=" + data, "--remote-debugging-port=9333", ...extra], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ELECTRON_ENABLE_LOGGING: "1" } });
+  for (const s of [app.stdout, app.stderr]) s.on("data", (d) => (errors += d));
+  const bar = await page(9333, "bar.html"); await wait(4000);
+  const at = async (dx, dy) => { const s = JSON.parse(await t("JSON.stringify([screenX+(outerWidth-innerWidth)/2,screenY+outerHeight-innerHeight-(outerWidth-innerWidth)/2,screen.width,screen.height])")); return { x: ((s[0] + dx) * 1000) / s[2], y: ((s[1] + dy) * 1000) / s[3] }; };
+  console.log("permissions", await bar("JSON.stringify(prefs.permissions)"), "platform", os.release(), "button", JSON.stringify(await at(310, 95)), await t("JSON.stringify([devicePixelRatio,screen.width,screen.height])"));
+  const ask = async (text, steps, until = 25000) => {
+    plan = steps; await bar("closeSheet();closeSettings?.();show('idle');1");
+    await bar(`input.focus();input.value=${JSON.stringify(text)};$("command").requestSubmit();1`);
+    const seen = []; const end = Date.now() + until; let last = "";
+    while (Date.now() < end) { await wait(120); last = await bar(`JSON.stringify([mode, said, $("sheet").hidden ? "" : $("sheet").innerText.slice(0,160)])`); if (seen.at(-1) !== last) seen.push(last); const [mode] = JSON.parse(last); if (seen.length > 1 && ["idle", "done", "paused"].includes(mode)) break; if (mode === "waiting") break; }
+    return seen;
+  };
+  const b = await at(310, 95), box = await at(250, 270);
+  for (let i = 0; i < 5; i++) {
+    await t("log=[];1");
+    const seen = await ask("Press the blue button please " + i, [[{ action: "click", ...b, effect: "none" }]]);
+    const hits = JSON.parse(await t("JSON.stringify(log)"));
+    say(hits.length === 1 && Math.abs(hits[0][0] - 310) < 8 && Math.abs(hits[0][1] - 95) < 8 && /All finished/.test(seen.at(-1)), "typed request clicks once " + i, JSON.stringify(hits) + " " + seen.slice(-3).join(" | "));
+    await wait(700);
+  }
+  for (let i = 0; i < 3; i++) {
+    await t("document.getElementById('t').value='';1");
+    const seen = await ask("Write a short note there " + i, [[{ action: "click", ...box, effect: "none" }, { action: "type", text: "Hello from Opensky, 12" + i, effect: "none" }]]);
+    const got = await t("document.getElementById('t').value");
+    say(got === "Hello from Opensky, 12" + i, "typed request clicks and types " + i, JSON.stringify(got) + " " + seen.slice(-3).join(" | "));
+    await wait(700);
+  }
+  await bar('sky.invoke("set","reviewMode","matters").then(()=>1)');
+  await t("log=[];1");
+  const seen = await ask("Press that button again", [[{ action: "click", ...b, effect: "none" }]]);
+  await wait(1500);
+  const panel = await fetch("http://127.0.0.1:9333/json").then((r) => r.json()).then((l) => l.map((p) => p.url.split("/").at(-1).slice(0, 40)));
+  say(/waiting/.test(seen.at(-1)) && !/TypeError/.test(errors), "a question without voice shows no error", seen.at(-1) + " " + JSON.stringify(panel));
+  await bar('$("stop").click();1'); await wait(500);
+  say((await t("JSON.stringify(log)")) === "[]", "nothing was pressed before an answer");
+  const odd = errors.split("\n").filter((l) => /TypeError|Uncaught|Unhandled/.test(l)); if (odd.length) console.log("ERRORS", odd.slice(0, 5).join("\n"));
+  console.log(failed ? failed + " FAILED" : "ALL PASSED"); app.kill(); target.kill(); process.exit(failed ? 1 : 0);
+})().catch((e) => { console.log("FAIL", e.message); process.exit(1); });
