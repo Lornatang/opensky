@@ -54,7 +54,10 @@ function patchMatches(old, current, step) {
         84 &&
       ++different > limit
     )
-      return false;
+      {
+        if (process.env.DUMP) { const k = process.env.DUMP + "/mismatch-" + Date.now(); for (const [n, f] of [["a", old], ["b", current]]) require("node:fs").writeFileSync(k + n + ".jpg", Buffer.from(f.split(",")[1], "base64")); console.error("MISMATCH", JSON.stringify(step), size.width, size.height, limit); }
+        return false;
+      }
   }
   return true;
 }
